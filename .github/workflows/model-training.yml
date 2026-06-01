@@ -108,7 +108,9 @@ jobs:
     steps:
     - name: Send Slack notification
       uses: 8398a7/action-slack@v3
-      if: ${{ secrets.SLACK_WEBHOOK_URL != '' }}
+      if: env.SLACK_WEBHOOK_URL != ''
+      env:
+        SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
       with:
         status: ${{ job.status }}
         text: |
@@ -118,5 +120,5 @@ jobs:
           Commit: ${{ github.sha }}
           Author: ${{ github.actor }}
           Build Log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
+        webhook_url: ${{ env.SLACK_WEBHOOK_URL }}
         fields: repo,message,commit,author,action,eventName,ref,workflow
