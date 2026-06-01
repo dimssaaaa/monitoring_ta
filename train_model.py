@@ -95,13 +95,8 @@ class ModelTrainer:
         self._setup_mlflow()
     
     def _setup_mlflow(self):
-        """Setup MLflow tracking"""
-        # Set experiment
+        """Setup MLflow experiment (logging happens inside an active run)."""
         mlflow.set_experiment(self.experiment_name)
-        
-        # Log Python version and environment info
-        mlflow.log_param("python_version", f"{__import__('sys').version}")
-        mlflow.log_param("run_date", datetime.now().isoformat())
     
     def load_data(self, data_path: str) -> pd.DataFrame:
         """Load and explore data
@@ -151,7 +146,12 @@ class ModelTrainer:
         
         if target_col and target_col in df.columns:
             y = df[target_col].copy()
-            X = df.drop(columns=[target_col])
+            drop_cols = [target_col]
+            # Avoid target leakage from derived totals
+            for leak_col in ("Total Amount", "Total", "total_amount"):
+                if leak_col in df.columns and leak_col not in drop_cols:
+                    drop_cols.append(leak_col)
+            X = df.drop(columns=drop_cols)
         else:
             print("[WARNING] No target column found. Using last column as target.")
             y = df.iloc[:, -1].copy()
@@ -330,6 +330,8 @@ def main():
         
         # Start MLflow run
         with mlflow.start_run():
+            mlflow.log_param("python_version", f"{__import__('sys').version}")
+            mlflow.log_param("run_date", datetime.now().isoformat())
             df = trainer.load_data(data_path)
             mlflow.log_param("data_path", data_path)
             mlflow.log_param("data_rows", df.shape[0])
