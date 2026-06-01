@@ -6,6 +6,7 @@ on:
     paths:
       - 'preprocessing/**'
       - 'train_model.py'
+      - 'scripts/**'
       - 'requirements.txt'
       - 'data/**'
       - '.github/workflows/model-training.yml'
@@ -14,6 +15,7 @@ on:
     paths:
       - 'preprocessing/**'
       - 'train_model.py'
+      - 'scripts/**'
       - 'requirements.txt'
       - 'data/**'
       - '.github/workflows/model-training.yml'
@@ -70,19 +72,42 @@ jobs:
           fi
           echo "[INFO] DagsHub credentials present."
 
-      - name: Download dataset from DagsHub (if missing locally)
+      - name: Prepare training dataset
+        env:
+          DATASET_URL: ${{ secrets.DATASET_URL }}
         run: |
           mkdir -p data
           if [ -f data/retail_sales_dataset.csv ]; then
             echo "[INFO] Dataset already present in workspace."
             exit 0
           fi
-          echo "[INFO] Fetching data/retail_sales_dataset.csv from DagsHub..."
-          curl -fsSL \
-            -u "${{ secrets.DAGSHUB_USERNAME }}:${{ secrets.DAGSHUB_TOKEN }}" \
-            "https://dagshub.com/${{ secrets.DAGSHUB_USERNAME }}/${{ env.DAGSHUB_REPO }}/raw/main/data/retail_sales_dataset.csv" \
-            -o data/retail_sales_dataset.csv
-          echo "[INFO] Dataset downloaded."
+
+          download_ok=false
+          urls=(
+            "https://dagshub.com/${{ secrets.DAGSHUB_USERNAME }}/${{ env.DAGSHUB_REPO }}/raw/main/data/retail_sales_dataset.csv"
+            "https://raw.githubusercontent.com/${{ github.repository }}/main/data/retail_sales_dataset.csv"
+          )
+          for url in "${urls[@]}"; do
+            echo "[INFO] Trying $url"
+            if curl -fsSL -u "${{ secrets.DAGSHUB_USERNAME }}:${{ secrets.DAGSHUB_TOKEN }}" "$url" -o data/retail_sales_dataset.csv 2>/dev/null \
+              || curl -fsSL "$url" -o data/retail_sales_dataset.csv 2>/dev/null; then
+              download_ok=true
+              break
+            fi
+          done
+
+          if [ "$download_ok" = false ] && [ -n "$DATASET_URL" ]; then
+            echo "[INFO] Trying DATASET_URL secret..."
+            curl -fsSL "$DATASET_URL" -o data/retail_sales_dataset.csv && download_ok=true
+          fi
+
+          if [ "$download_ok" = false ]; then
+            echo "[WARN] Remote download failed; generating CI sample dataset..."
+            python scripts/ci_prepare_dataset.py
+          else
+            echo "[INFO] Dataset downloaded."
+          fi
+          wc -l data/retail_sales_dataset.csv
 
       - name: Run data preprocessing
         if: github.event.inputs.skip_preprocessing != 'true'
