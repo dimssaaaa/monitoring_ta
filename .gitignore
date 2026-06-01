@@ -88,3 +88,32 @@ logs/
 # OS
 Thumbs.db
 .DS_Store
+
+# Credentials & Secrets
+secrets.json
+credentials.json
+.dagshub_credentials/
+.github/workflows/secrets.yml
+
+# Workflow Artifacts
+Workflow-CI/outputs/
+outputs/
+model_metrics.csv
+
+# Local config
+local_config.yaml
+docker-compose.override.yml
+.env.local
+.env.*.local
+
+# DVC (if using)
+.dvc/
+.dvc.lock
+
+# Local development scripts
+local_*.py
+dev_*.py
+test_local_*.py
+
+# Prometheus & monitoring
+prometheus_data/
