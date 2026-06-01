@@ -9,10 +9,6 @@ on:
       - 'requirements.txt'
       - 'data/**'
       - '.github/workflows/model-training.yml'
-    paths-ignore:
-      - 'Workflow-CI/outputs/**'
-      - 'model_metrics.csv'
-      - '*.pkl'
   pull_request:
     branches: [ main, develop ]
   schedule:
