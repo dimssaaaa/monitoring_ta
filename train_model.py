@@ -30,6 +30,48 @@ import mlflow.sklearn
 warnings.filterwarnings('ignore')
 
 
+def init_dagshub_tracking():
+    """Configure MLflow tracking via DagsHub (local .env or CI secrets)."""
+    username = os.getenv("DAGSHUB_USERNAME") or os.getenv("MLFLOW_TRACKING_USERNAME")
+    token = os.getenv("DAGSHUB_TOKEN") or os.getenv("MLFLOW_TRACKING_PASSWORD")
+    repo = os.getenv("DAGSHUB_REPO", "monitoring_ta")
+
+    if not username or not token:
+        print("[WARNING] DagsHub credentials not set; using local MLflow only.")
+        return
+
+    try:
+        import dagshub
+
+        dagshub.init(repo=repo, repo_owner=username, token=token)
+    except Exception as exc:
+        print(f"[WARNING] dagshub.init failed: {exc}")
+
+    tracking_uri = os.getenv(
+        "MLFLOW_TRACKING_URI",
+        f"https://dagshub.com/{username}/{repo}.mlflow",
+    )
+    os.environ["MLFLOW_TRACKING_URI"] = tracking_uri
+    os.environ.setdefault("MLFLOW_TRACKING_USERNAME", username)
+    os.environ.setdefault("MLFLOW_TRACKING_PASSWORD", token)
+    mlflow.set_tracking_uri(tracking_uri)
+    print(f"[INFO] MLflow tracking URI: {tracking_uri}")
+
+
+def resolve_data_path() -> str:
+    """Pick dataset path: env override, preprocessed output, or default raw CSV."""
+    candidates = [
+        os.getenv("TRAINING_DATA_PATH"),
+        "preprocessing/data_penjualan_preprocessed/preprocessed.csv",
+        "data/retail_sales_dataset.csv",
+        "data/data_penjualan.csv",
+    ]
+    for path in candidates:
+        if path and Path(path).exists():
+            return path
+    return "data/retail_sales_dataset.csv"
+
+
 class ModelTrainer:
     """Main class for model training with MLflow logging"""
     
@@ -272,15 +314,22 @@ def main():
     print("STARTING MODEL TRAINING PIPELINE")
     print(f"Start time: {datetime.now().isoformat()}")
     print("="*60)
+
+    init_dagshub_tracking()
     
     try:
+        data_path = resolve_data_path()
+        if not Path(data_path).exists():
+            raise FileNotFoundError(
+                f"Dataset not found: {data_path}. "
+                "Upload data to DagsHub/GitHub or set TRAINING_DATA_PATH."
+            )
+
         # Initialize trainer
         trainer = ModelTrainer(experiment_name="sales_prediction_mlflow")
         
         # Start MLflow run
         with mlflow.start_run():
-            # Load data
-            data_path = "data/retail_sales_dataset.csv"
             df = trainer.load_data(data_path)
             mlflow.log_param("data_path", data_path)
             mlflow.log_param("data_rows", df.shape[0])
@@ -314,7 +363,8 @@ def main():
         print(f"\n[ERROR] Training failed: {str(e)}")
         import traceback
         traceback.print_exc()
-        mlflow.log_param("error", str(e))
+        if mlflow.active_run():
+            mlflow.log_param("error", str(e))
         return 1
 
 

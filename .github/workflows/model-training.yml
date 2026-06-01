@@ -2,119 +2,172 @@ name: Model Training with DagsHub Logging
 
 on:
   push:
-    branches: [ main, develop ]
+    branches: [main, develop]
     paths:
       - 'preprocessing/**'
-      - 'Workflow-CI/**'
+      - 'train_model.py'
       - 'requirements.txt'
       - 'data/**'
       - '.github/workflows/model-training.yml'
   pull_request:
-    branches: [ main, develop ]
+    branches: [main, develop]
+    paths:
+      - 'preprocessing/**'
+      - 'train_model.py'
+      - 'requirements.txt'
+      - 'data/**'
+      - '.github/workflows/model-training.yml'
   schedule:
-    # Jalankan training setiap hari pada jam 2 pagi UTC
+    # Training harian jam 02:00 UTC
     - cron: '0 2 * * *'
   workflow_dispatch:
+    inputs:
+      skip_preprocessing:
+        description: 'Lewati preprocessing (gunakan data yang sudah ada)'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
 
 env:
-  MLFLOW_TRACKING_URI: https://dagshub.com/${{ secrets.DAGSHUB_USERNAME }}/monitoring_ta.mlflow
+  PYTHON_VERSION: '3.10'
+  DAGSHUB_REPO: monitoring_ta
+  MLFLOW_EXPERIMENT_NAME: sales_prediction_mlflow
+  MLFLOW_TRACKING_URI: https://dagshub.com/${{ secrets.DAGSHUB_USERNAME }}/${{ env.DAGSHUB_REPO }}.mlflow
   MLFLOW_TRACKING_USERNAME: ${{ secrets.DAGSHUB_USERNAME }}
   MLFLOW_TRACKING_PASSWORD: ${{ secrets.DAGSHUB_TOKEN }}
+  DAGSHUB_USERNAME: ${{ secrets.DAGSHUB_USERNAME }}
+  DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
 
 jobs:
   train-model:
     runs-on: ubuntu-latest
-    
+    timeout-minutes: 45
+
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v3
-      with:
-        fetch-depth: 0
+      - name: Checkout repository
+        uses: actions/checkout@v5
 
-    - name: Set up Python
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.9'
-        cache: 'pip'
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements.txt
 
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip setuptools wheel
-        pip install -r requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          pip install -r requirements.txt
 
-    - name: Configure DagsHub Credentials
-      run: |
-        git config user.email "github-actions[bot]@users.noreply.github.com"
-        git config user.name "GitHub Actions Bot"
-        git remote set-url origin https://${{ secrets.DAGSHUB_USERNAME }}:${{ secrets.DAGSHUB_TOKEN }}@github.com/${{ github.repository }}.git
+      - name: Validate DagsHub secrets
+        run: |
+          if [ -z "${{ secrets.DAGSHUB_USERNAME }}" ] || [ -z "${{ secrets.DAGSHUB_TOKEN }}" ]; then
+            echo "::error::Set repository secrets DAGSHUB_USERNAME and DAGSHUB_TOKEN (DagsHub → Settings → Tokens)."
+            exit 1
+          fi
+          echo "[INFO] DagsHub credentials present."
 
-    - name: Run Data Preprocessing
-      run: |
-        echo "[INFO] Starting data preprocessing..."
-        python preprocessing/preprocess.py
-        echo "[INFO] Data preprocessing completed!"
+      - name: Download dataset from DagsHub (if missing locally)
+        run: |
+          mkdir -p data
+          if [ -f data/retail_sales_dataset.csv ]; then
+            echo "[INFO] Dataset already present in workspace."
+            exit 0
+          fi
+          echo "[INFO] Fetching data/retail_sales_dataset.csv from DagsHub..."
+          curl -fsSL \
+            -u "${{ secrets.DAGSHUB_USERNAME }}:${{ secrets.DAGSHUB_TOKEN }}" \
+            "https://dagshub.com/${{ secrets.DAGSHUB_USERNAME }}/${{ env.DAGSHUB_REPO }}/raw/main/data/retail_sales_dataset.csv" \
+            -o data/retail_sales_dataset.csv
+          echo "[INFO] Dataset downloaded."
 
-    - name: Train Model with MLflow Logging
-      run: |
-        echo "[INFO] Starting model training with MLflow logging..."
-        python train_model.py
-        echo "[INFO] Model training completed!"
+      - name: Run data preprocessing
+        if: github.event.inputs.skip_preprocessing != 'true'
+        run: |
+          if [ -f data/data_penjualan.csv ]; then
+            echo "[INFO] Running preprocessing/preprocess.py..."
+            python preprocessing/preprocess.py
+          else
+            echo "[INFO] data/data_penjualan.csv not found; training will use retail_sales_dataset.csv."
+          fi
 
-    - name: Push model to DagsHub
-      if: success()
-      run: |
-        echo "[INFO] Pushing model artifacts to DagsHub..."
-        git add -A
-        git commit -m "🤖 [skip ci] Auto: Model training run on $(date +'%Y-%m-%d %H:%M:%S UTC')" || echo "No changes to commit"
-        git push -u origin ${{ github.ref }} || echo "Push failed, continuing..."
+      - name: Verify MLflow connection to DagsHub
+        run: |
+          python - <<'PY'
+          import os
+          import mlflow
 
-    - name: Upload artifacts
-      if: always()
-      uses: actions/upload-artifact@v3
-      with:
-        name: model-artifacts
-        path: |
-          Workflow-CI/outputs/
-          preprocessing/data_penjualan_preprocessed/
-          model_metrics.csv
-        retention-days: 30
+          uri = os.environ["MLFLOW_TRACKING_URI"]
+          print(f"[INFO] Connecting to {uri}")
+          mlflow.set_tracking_uri(uri)
+          mlflow.set_experiment(os.environ["MLFLOW_EXPERIMENT_NAME"])
+          with mlflow.start_run(run_name="github-actions-preflight"):
+              mlflow.log_param("source", "github_actions")
+              mlflow.log_metric("preflight", 1.0)
+          print("[INFO] MLflow / DagsHub connection OK.")
+          PY
 
-    - name: Generate Report
-      if: always()
-      run: |
-        echo "## 📊 Model Training Report" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "**Date**: $(date +'%Y-%m-%d %H:%M:%S UTC')" >> $GITHUB_STEP_SUMMARY
-        echo "**Status**: ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
-        echo "**Branch**: ${{ github.ref }}" >> $GITHUB_STEP_SUMMARY
-        echo "**Commit**: ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        if [ -f model_metrics.csv ]; then
-          echo "### Model Metrics" >> $GITHUB_STEP_SUMMARY
-          echo '```csv' >> $GITHUB_STEP_SUMMARY
-          cat model_metrics.csv >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
-        fi
+      - name: Train model with MLflow logging
+        run: |
+          echo "[INFO] Starting training (logs → DagsHub MLflow)..."
+          python train_model.py
+          echo "[INFO] Training finished."
+
+      - name: Upload model artifacts
+        if: always()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: model-artifacts-${{ github.run_id }}
+          path: |
+            Workflow-CI/outputs/
+            model_metrics.csv
+            preprocessing/data_penjualan_preprocessed/
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Training summary
+        if: always()
+        run: |
+          {
+            echo "## Model Training Report"
+            echo ""
+            echo "| Field | Value |"
+            echo "|-------|-------|"
+            echo "| Status | ${{ job.status }} |"
+            echo "| Branch | \`${{ github.ref_name }}\` |"
+            echo "| Commit | \`${{ github.sha }}\` |"
+            echo "| Trigger | ${{ github.event_name }} |"
+            echo "| MLflow URI | \`${{ env.MLFLOW_TRACKING_URI }}\` |"
+            echo "| Experiment | \`${{ env.MLFLOW_EXPERIMENT_NAME }}\` |"
+            echo ""
+            echo "Lihat run, metrik, dan artefak di [DagsHub Experiments](https://dagshub.com/${{ secrets.DAGSHUB_USERNAME }}/${{ env.DAGSHUB_REPO }}/experiments)."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -f model_metrics.csv ]; then
+            {
+              echo ""
+              echo "### Metrics"
+              echo '```csv'
+              cat model_metrics.csv
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   notify-slack:
     runs-on: ubuntu-latest
     needs: train-model
-    if: always()
-    
+    if: always() && secrets.SLACK_WEBHOOK_URL != ''
     steps:
-    - name: Send Slack notification
-      uses: 8398a7/action-slack@v3
-      if: env.SLACK_WEBHOOK_URL != ''
-      env:
-        SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-      with:
-        status: ${{ job.status }}
-        text: |
-          Model Training Workflow ${{ job.status }}
-          Repository: ${{ github.repository }}
-          Branch: ${{ github.ref }}
-          Commit: ${{ github.sha }}
-          Author: ${{ github.actor }}
-          Build Log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        webhook_url: ${{ env.SLACK_WEBHOOK_URL }}
-        fields: repo,message,commit,author,action,eventName,ref,workflow
+      - name: Send Slack notification
+        uses: 8398a7/action-slack@v3
+        with:
+          status: ${{ needs.train-model.result }}
+          text: |
+            Model training ${{ needs.train-model.result }}
+            Repo: ${{ github.repository }}
+            Branch: ${{ github.ref_name }}
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          fields: repo,message,commit,author,action,eventName,ref,workflow
